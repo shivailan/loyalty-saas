@@ -170,6 +170,7 @@ export type Database = {
           customer_id: string;
           id: string;
           loyalty_program_id: string;
+          points: number;
           updated_at: string;
         };
         Insert: {
@@ -178,6 +179,7 @@ export type Database = {
           customer_id: string;
           id?: string;
           loyalty_program_id: string;
+          points?: number;
           updated_at?: string;
         };
         Update: {
@@ -186,6 +188,7 @@ export type Database = {
           customer_id?: string;
           id?: string;
           loyalty_program_id?: string;
+          points?: number;
           updated_at?: string;
         };
         Relationships: [
@@ -211,7 +214,9 @@ export type Database = {
           id: string;
           is_active: boolean;
           merchant_id: string;
+          mode: string;
           name: string;
+          points_per_euro: number;
           reward_description: string;
           visits_required: number;
         };
@@ -220,7 +225,9 @@ export type Database = {
           id?: string;
           is_active?: boolean;
           merchant_id: string;
+          mode?: string;
           name: string;
+          points_per_euro?: number;
           reward_description: string;
           visits_required: number;
         };
@@ -229,7 +236,9 @@ export type Database = {
           id?: string;
           is_active?: boolean;
           merchant_id?: string;
+          mode?: string;
           name?: string;
+          points_per_euro?: number;
           reward_description?: string;
           visits_required?: number;
         };
@@ -239,6 +248,83 @@ export type Database = {
             columns: ["merchant_id"];
             isOneToOne: false;
             referencedRelation: "merchants";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      reward_tiers: {
+        Row: {
+          created_at: string;
+          id: string;
+          loyalty_program_id: string;
+          points_cost: number;
+          position: number;
+          reward_description: string;
+        };
+        Insert: {
+          created_at?: string;
+          id?: string;
+          loyalty_program_id: string;
+          points_cost: number;
+          position?: number;
+          reward_description: string;
+        };
+        Update: {
+          created_at?: string;
+          id?: string;
+          loyalty_program_id?: string;
+          points_cost?: number;
+          position?: number;
+          reward_description?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "reward_tiers_loyalty_program_id_fkey";
+            columns: ["loyalty_program_id"];
+            isOneToOne: false;
+            referencedRelation: "loyalty_programs";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      reward_claims: {
+        Row: {
+          card_id: string;
+          claimed_at: string;
+          id: string;
+          points_spent: number;
+          reward_description: string;
+          tier_id: string | null;
+        };
+        Insert: {
+          card_id: string;
+          claimed_at?: string;
+          id?: string;
+          points_spent: number;
+          reward_description: string;
+          tier_id?: string | null;
+        };
+        Update: {
+          card_id?: string;
+          claimed_at?: string;
+          id?: string;
+          points_spent?: number;
+          reward_description?: string;
+          tier_id?: string | null;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "reward_claims_card_id_fkey";
+            columns: ["card_id"];
+            isOneToOne: false;
+            referencedRelation: "loyalty_cards";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "reward_claims_tier_id_fkey";
+            columns: ["tier_id"];
+            isOneToOne: false;
+            referencedRelation: "reward_tiers";
             referencedColumns: ["id"];
           },
         ];
@@ -460,12 +546,27 @@ export type Database = {
       [_ in never]: never;
     };
     Functions: {
+      add_points: {
+        Args: { p_amount_cents: number; p_card_id: string };
+        Returns: {
+          new_points: number;
+          points_added: number;
+          status: string;
+        }[];
+      };
       add_visit: {
         Args: { p_card_id: string; p_cooldown_seconds?: number };
         Returns: {
           new_stamps: number;
           previous_stamps: number;
           seconds_remaining: number;
+          status: string;
+        }[];
+      };
+      redeem_tier: {
+        Args: { p_card_id: string; p_tier_id: string };
+        Returns: {
+          new_points: number;
           status: string;
         }[];
       };

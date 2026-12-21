@@ -22,9 +22,17 @@ export default async function ProgramPage() {
 
   const { data: program } = await supabase
     .from("loyalty_programs")
-    .select("name, visits_required, reward_description, is_active")
+    .select("id, name, mode, visits_required, reward_description, points_per_euro, is_active")
     .eq("merchant_id", merchant.id)
     .maybeSingle();
+
+  const { data: tiers } = program
+    ? await supabase
+        .from("reward_tiers")
+        .select("points_cost, reward_description")
+        .eq("loyalty_program_id", program.id)
+        .order("position", { ascending: true })
+    : { data: null };
 
   return (
     <div className="max-w-md">
@@ -32,15 +40,22 @@ export default async function ProgramPage() {
         Règles de fidélité
       </h1>
       <p className="mt-1 text-sm text-neutral-600">
-        Définissez le nombre de passages nécessaires et la récompense offerte à
-        vos clients.
+        Choisissez entre une carte à passages ou un système de points, et
+        définissez les récompenses offertes à vos clients.
       </p>
       <Card className="mt-6">
         <ProgramForm
           defaultValues={{
             name: program?.name ?? "Carte de fidélité",
+            mode: (program?.mode as "stamps" | "points") ?? "stamps",
             visitsRequired: program?.visits_required ?? 10,
             rewardDescription: program?.reward_description ?? "",
+            pointsPerEuro: program?.points_per_euro ?? 1,
+            tiers:
+              tiers?.map((tier) => ({
+                pointsCost: tier.points_cost,
+                rewardDescription: tier.reward_description,
+              })) ?? [],
             isActive: program?.is_active ?? true,
           }}
         />

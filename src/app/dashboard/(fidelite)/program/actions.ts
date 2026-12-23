@@ -39,22 +39,64 @@ export async function saveProgram(
 
   const payload = {
     name: parsed.data.name,
+    mode: parsed.data.mode,
     visits_required: parsed.data.visitsRequired,
-    reward_description: parsed.data.rewardDescription,
+    // La colonne reward_description est NOT NULL : en mode points elle n'est pas
+    // utilisée (ce sont les paliers qui comptent), on met donc un libellé par défaut.
+    reward_description:
+      parsed.data.mode === "stamps"
+        ? parsed.data.rewardDescription
+        : parsed.data.rewardDescription.trim() || "Récompense fidélité",
+    points_per_euro: parsed.data.pointsPerEuro,
     is_active: parsed.data.isActive,
   };
 
-  const { error } = existingProgram
-    ? await supabase
-        .from("loyalty_programs")
-        .update(payload)
-        .eq("id", existingProgram.id)
-    : await supabase
-        .from("loyalty_programs")
-        .insert({ ...payload, merchant_id: merchant.id });
+  let programId = existingProgram?.id ?? null;
 
-  if (error) {
-    return { error: error.message };
+  if (existingProgram) {
+    const { error } = await supabase
+      .from("loyalty_programs")
+      .update(payload)
+      .eq("id", existingProgram.id);
+    if (error) {
+      return { error: error.message };
+    }
+  } else {
+    const { data: inserted, error } = await supabase
+      .from("loyalty_programs")
+      .insert({ ...payload, merchant_id: merchant.id })
+      .select("id")
+      .single();
+    if (error || !inserted) {
+      return { error: error?.message ?? "Création du programme impossible." };
+    }
+    programId = inserted.id;
+  }
+
+  // Paliers de récompense (mode points) : on remplace la liste existante par
+  // celle du formulaire. On garde la liste propre même en mode passages.
+  if (programId) {
+    const { error: deleteError } = await supabase
+      .from("reward_tiers")
+      .delete()
+      .eq("loyalty_program_id", programId);
+    if (deleteError) {
+      return { error: deleteError.message };
+    }
+    if (parsed.data.mode === "points" && parsed.data.tiers.length > 0) {
+      const rows = parsed.data.tiers.map((tier, index) => ({
+        loyalty_program_id: programId,
+        points_cost: tier.pointsCost,
+        reward_description: tier.rewardDescription,
+        position: index,
+      }));
+      const { error: insertError } = await supabase
+        .from("reward_tiers")
+        .insert(rows);
+      if (insertError) {
+        return { error: insertError.message };
+      }
+    }
   }
 
   revalidatePath("/dashboard/program");

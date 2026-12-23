@@ -7,8 +7,15 @@ import {
   addVisit,
   redeemReward,
   undoLastVisit,
+  getPointsCard,
+  addPoints,
+  redeemTier,
   type AddVisitResult,
+  type PointsCardResult,
+  type PointsTier,
 } from "./actions";
+
+type ScanMode = "stamps" | "points";
 
 // Phase du scanner : la caméra reste allumée en permanence, seul le traitement
 // des codes lus change selon la phase.
@@ -88,7 +95,13 @@ function ProgressDots({ current, total }: { current: number; total: number }) {
   );
 }
 
-export function ScanClient() {
+export function ScanClient({
+  mode = "stamps",
+  pointsPerEuro = 1,
+}: {
+  mode?: ScanMode;
+  pointsPerEuro?: number;
+} = {}) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const scannerRef = useRef<QrScannerType | null>(null);
   const phaseRef = useRef<Phase>("starting");
@@ -108,6 +121,12 @@ export function ScanClient() {
   const [autoResumeMs, setAutoResumeMs] = useState<number | null>(null);
   const [manualOpen, setManualOpen] = useState(false);
   const [manualCardId, setManualCardId] = useState("");
+  // Mode points : carte chargée, saisie du montant, retours d'action.
+  const [pointsCard, setPointsCard] = useState<PointsCardResult | null>(null);
+  const [amountInput, setAmountInput] = useState("");
+  const [pointsBusy, setPointsBusy] = useState(false);
+  const [pointsMsg, setPointsMsg] = useState<string | null>(null);
+  const [pointsError, setPointsError] = useState<string | null>(null);
 
   function setPhase(next: Phase) {
     phaseRef.current = next;
@@ -128,6 +147,11 @@ export function ScanClient() {
     setRedeem(idleAction);
     setUndo(idleAction);
     setAutoResumeMs(null);
+    setPointsCard(null);
+    setAmountInput("");
+    setPointsBusy(false);
+    setPointsMsg(null);
+    setPointsError(null);
     phaseRef.current = "scanning";
     setPhaseState("scanning");
   }, [clearResumeTimer]);
@@ -153,6 +177,25 @@ export function ScanClient() {
     lastSubmissionRef.current = { cardId, at: Date.now() };
     setPhase("processing");
     setManualOpen(false);
+
+    if (mode === "points") {
+      const pointsRes = await getPointsCard(cardId);
+      setPointsCard(pointsRes);
+      setLastCardId(pointsRes.error ? null : cardId);
+      setAmountInput("");
+      setPointsMsg(null);
+      setPointsError(null);
+      setPhase("result");
+      if (pointsRes.error) {
+        navigator.vibrate?.([120, 60, 120]);
+        scheduleResume(5_000);
+      } else {
+        beep();
+        navigator.vibrate?.(60);
+        // Pas de reprise auto : l'équipe saisit le montant / choisit la récompense.
+      }
+      return;
+    }
 
     const res = await addVisit(cardId);
     setResult(res);
@@ -300,6 +343,48 @@ export function ScanClient() {
     scheduleResume(AUTO_RESUME_AFTER_ACTION_MS);
   }
 
+  async function handleCreditPoints() {
+    if (!lastCardId || !pointsCard) return;
+    const euros = parseFloat(amountInput.replace(",", "."));
+    if (!Number.isFinite(euros) || euros <= 0) {
+      setPointsError("Saisissez un montant.");
+      return;
+    }
+    clearResumeTimer();
+    setPointsBusy(true);
+    setPointsError(null);
+    setPointsMsg(null);
+    const res = await addPoints(lastCardId, Math.round(euros * 100));
+    setPointsBusy(false);
+    if (res.error) {
+      setPointsError(res.error);
+      return;
+    }
+    beep();
+    navigator.vibrate?.(60);
+    setAmountInput("");
+    const added = res.pointsAdded ?? 0;
+    setPointsMsg(`+${added} point${added > 1 ? "s" : ""} crédité${added > 1 ? "s" : ""}.`);
+    setPointsCard((prev) => (prev ? { ...prev, points: res.newPoints } : prev));
+  }
+
+  async function handleRedeemTier(tier: PointsTier) {
+    if (!lastCardId) return;
+    clearResumeTimer();
+    setPointsBusy(true);
+    setPointsError(null);
+    setPointsMsg(null);
+    const res = await redeemTier(lastCardId, tier.id);
+    setPointsBusy(false);
+    if (res.error) {
+      setPointsError(res.error);
+      return;
+    }
+    navigator.vibrate?.([80, 60, 80]);
+    setPointsMsg(`Récompense utilisée : ${tier.rewardDescription}.`);
+    setPointsCard((prev) => (prev ? { ...prev, points: res.newPoints } : prev));
+  }
+
   async function toggleFlash() {
     await scannerRef.current?.toggleFlash().catch(() => {});
   }
@@ -319,6 +404,12 @@ export function ScanClient() {
   const success = result && !result.error;
   const reward = Boolean(success && result?.rewardReached);
   const actionDone = Boolean(redeem.message || undo.message);
+
+  const amountEuros = parseFloat(amountInput.replace(",", "."));
+  const amountPreview =
+    Number.isFinite(amountEuros) && amountEuros > 0
+      ? Math.floor(amountEuros * pointsPerEuro)
+      : null;
 
   return (
     <div className="mt-4 flex flex-col gap-4">
@@ -396,6 +487,112 @@ export function ScanClient() {
             >
               Réessayer
             </button>
+          </div>
+        )}
+
+        {/* Résultat mode points : solde + saisie du montant + récompenses */}
+        {phase === "result" && mode === "points" && pointsCard && (
+          <div
+            role="status"
+            aria-live="polite"
+            className={`absolute inset-0 flex flex-col items-center justify-center overflow-y-auto p-5 text-center ${
+              pointsCard.error ? "bg-red-600 text-white" : "bg-emerald-600 text-white"
+            }`}
+          >
+            {pointsCard.error ? (
+              <>
+                <X className="h-14 w-14" aria-hidden="true" />
+                <p className="mt-3 text-lg font-semibold leading-snug">
+                  {pointsCard.error}
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="text-xl font-bold">
+                  {pointsCard.customerName || "Carte"}
+                </p>
+                <p className="mt-1 text-5xl font-extrabold tabular-nums">
+                  {pointsCard.points}
+                  <span className="text-2xl font-semibold opacity-80"> pts</span>
+                </p>
+
+                <div className="mt-4 w-full max-w-xs">
+                  <div className="flex gap-2">
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      step="0.01"
+                      min="0"
+                      value={amountInput}
+                      onChange={(event) => setAmountInput(event.target.value)}
+                      placeholder="Montant €"
+                      aria-label="Montant dépensé en euros"
+                      className="min-w-0 flex-1 rounded-lg px-3 py-2 text-neutral-900 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleCreditPoints}
+                      disabled={pointsBusy}
+                      className="rounded-lg bg-neutral-900 px-4 py-2 font-bold text-white disabled:opacity-60"
+                    >
+                      Créditer
+                    </button>
+                  </div>
+                  {amountPreview !== null && (
+                    <p className="mt-1 text-xs opacity-90">
+                      ≈ +{amountPreview} point{amountPreview > 1 ? "s" : ""}
+                    </p>
+                  )}
+                </div>
+
+                {pointsCard.tiers && pointsCard.tiers.length > 0 && (
+                  <div className="mt-4 w-full max-w-xs text-left">
+                    <p className="text-xs font-semibold uppercase tracking-wide opacity-80">
+                      Récompenses
+                    </p>
+                    <div className="mt-1 flex flex-col gap-1.5">
+                      {pointsCard.tiers.map((tier) => {
+                        const affordable =
+                          (pointsCard.points ?? 0) >= tier.pointsCost;
+                        return (
+                          <button
+                            key={tier.id}
+                            type="button"
+                            onClick={() => handleRedeemTier(tier)}
+                            disabled={pointsBusy || !affordable}
+                            className="flex items-center justify-between gap-2 rounded-lg bg-white/15 px-3 py-2 disabled:opacity-50"
+                          >
+                            <span className="text-sm">
+                              {tier.rewardDescription}
+                            </span>
+                            <span className="shrink-0 text-xs font-bold tabular-nums">
+                              {tier.pointsCost} pts
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {pointsMsg && (
+                  <p className="mt-3 text-base font-semibold">{pointsMsg}</p>
+                )}
+                {pointsError && (
+                  <p className="mt-3 rounded-lg bg-black/25 px-3 py-2 text-sm font-medium">
+                    {pointsError}
+                  </p>
+                )}
+
+                <button
+                  type="button"
+                  onClick={resume}
+                  className="mt-4 rounded-xl bg-white px-5 py-3 text-sm font-semibold text-emerald-800"
+                >
+                  Scanner le suivant
+                </button>
+              </>
+            )}
           </div>
         )}
 

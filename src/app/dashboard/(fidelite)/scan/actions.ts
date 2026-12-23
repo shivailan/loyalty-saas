@@ -219,3 +219,194 @@ export async function redeemReward(
       return { error: GENERIC_ERROR_MESSAGE };
   }
 }
+
+// --------------------------------------------------------------- Mode Points
+
+async function requirePaidMerchant() {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) {
+    return { supabase, error: "Vous devez être connecté." as const };
+  }
+  const { data: billing } = await supabase
+    .from("merchants")
+    .select("billing_exempt, subscription_status, offer")
+    .eq("owner_id", user.id)
+    .single();
+  if (!billing || !hasPaidAccess(billing) || !hasLoyalty(billing)) {
+    return { supabase, error: "Votre abonnement n'est pas actif." as const };
+  }
+  return { supabase, error: null as string | null };
+}
+
+export type PointsTier = {
+  id: string;
+  pointsCost: number;
+  rewardDescription: string;
+};
+
+export type PointsCardResult = {
+  error: string | null;
+  customerName?: string;
+  points?: number;
+  tiers?: PointsTier[];
+};
+
+/** Charge une carte en mode points (nom, solde, paliers disponibles). */
+export async function getPointsCard(
+  cardIdInput: string,
+): Promise<PointsCardResult> {
+  const parsed = scanSchema.safeParse({ cardId: cardIdInput });
+  if (!parsed.success) {
+    return { error: parsed.error.issues[0]?.message ?? "Code invalide" };
+  }
+
+  const { supabase, error } = await requirePaidMerchant();
+  if (error) return { error };
+
+  const { data: card } = await supabase
+    .from("loyalty_cards")
+    .select(
+      `
+      id,
+      points,
+      customers ( first_name, last_name ),
+      loyalty_programs ( id, mode, is_active )
+    `,
+    )
+    .eq("id", parsed.data.cardId)
+    .maybeSingle();
+
+  const program = card?.loyalty_programs;
+  if (!card || !program) {
+    return { error: NOT_FOUND_MESSAGE };
+  }
+  if (program.is_active !== true) {
+    return { error: "Ce programme de fidélité est actuellement désactivé." };
+  }
+  if (program.mode !== "points") {
+    return { error: "Ce programme n'est pas en mode points." };
+  }
+
+  const { data: tiers } = await supabase
+    .from("reward_tiers")
+    .select("id, points_cost, reward_description")
+    .eq("loyalty_program_id", program.id)
+    .order("position", { ascending: true });
+
+  const customerName = [card.customers?.first_name, card.customers?.last_name]
+    .filter(Boolean)
+    .join(" ");
+
+  return {
+    error: null,
+    customerName,
+    points: card.points,
+    tiers: (tiers ?? []).map((tier) => ({
+      id: tier.id,
+      pointsCost: tier.points_cost,
+      rewardDescription: tier.reward_description,
+    })),
+  };
+}
+
+export type AddPointsResult = {
+  error: string | null;
+  pointsAdded?: number;
+  newPoints?: number;
+};
+
+/** Crédite des points selon le montant dépensé (en centimes). */
+export async function addPoints(
+  cardIdInput: string,
+  amountCents: number,
+): Promise<AddPointsResult> {
+  const parsed = scanSchema.safeParse({ cardId: cardIdInput });
+  if (!parsed.success) {
+    return { error: parsed.error.issues[0]?.message ?? "Code invalide" };
+  }
+  if (
+    !Number.isFinite(amountCents) ||
+    amountCents <= 0 ||
+    amountCents > 100_000_00
+  ) {
+    return { error: "Montant invalide." };
+  }
+
+  const { supabase, error } = await requirePaidMerchant();
+  if (error) return { error };
+
+  const { data, error: rpcError } = await supabase.rpc("add_points", {
+    p_card_id: parsed.data.cardId,
+    p_amount_cents: Math.round(amountCents),
+  });
+  const res = data?.[0];
+  if (rpcError || !res) {
+    return { error: GENERIC_ERROR_MESSAGE };
+  }
+
+  switch (res.status) {
+    case "ok":
+      after(() => notifyWalletUpdate(parsed.data.cardId, { googleNotify: true }));
+      return { error: null, pointsAdded: res.points_added, newPoints: res.new_points };
+    case "not_found":
+      return { error: NOT_FOUND_MESSAGE };
+    case "inactive":
+      return { error: "Ce programme de fidélité est actuellement désactivé." };
+    case "wrong_mode":
+      return { error: "Ce programme n'est pas en mode points." };
+    case "bad_amount":
+      return { error: "Montant invalide." };
+    default:
+      return { error: GENERIC_ERROR_MESSAGE };
+  }
+}
+
+export type RedeemTierResult = {
+  error: string | null;
+  newPoints?: number;
+};
+
+/** Échange des points contre la récompense d'un palier. */
+export async function redeemTier(
+  cardIdInput: string,
+  tierId: string,
+): Promise<RedeemTierResult> {
+  const parsed = scanSchema.safeParse({ cardId: cardIdInput });
+  if (!parsed.success) {
+    return { error: parsed.error.issues[0]?.message ?? "Code invalide" };
+  }
+  if (!scanSchema.safeParse({ cardId: tierId }).success) {
+    return { error: "Récompense invalide." };
+  }
+
+  const { supabase, error } = await requirePaidMerchant();
+  if (error) return { error };
+
+  const { data, error: rpcError } = await supabase.rpc("redeem_tier", {
+    p_card_id: parsed.data.cardId,
+    p_tier_id: tierId,
+  });
+  const res = data?.[0];
+  if (rpcError || !res) {
+    return { error: GENERIC_ERROR_MESSAGE };
+  }
+
+  switch (res.status) {
+    case "ok":
+      after(() => notifyWalletUpdate(parsed.data.cardId, { googleNotify: true }));
+      return { error: null, newPoints: res.new_points };
+    case "not_found":
+      return { error: NOT_FOUND_MESSAGE };
+    case "wrong_mode":
+      return { error: "Ce programme n'est pas en mode points." };
+    case "tier_not_found":
+      return { error: "Récompense introuvable." };
+    case "not_enough":
+      return { error: "Points insuffisants pour cette récompense." };
+    default:
+      return { error: GENERIC_ERROR_MESSAGE };
+  }
+}

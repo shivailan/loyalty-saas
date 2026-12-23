@@ -28,8 +28,9 @@ export default async function CardPage({
       `
       id,
       current_stamps,
+      points,
       customers ( first_name ),
-      loyalty_programs ( visits_required, reward_description, merchants ( name, primary_color, secondary_color, logo_url ) )
+      loyalty_programs ( id, mode, visits_required, reward_description, merchants ( name, primary_color, secondary_color, logo_url ) )
     `,
     )
     .eq("id", cardId)
@@ -42,7 +43,17 @@ export default async function CardPage({
   const program = card.loyalty_programs;
   const merchant = program?.merchants;
   const customer = card.customers;
+  const isPoints = program?.mode === "points";
 
+  const { data: tiers } = isPoints && program
+    ? await supabase
+        .from("reward_tiers")
+        .select("id, points_cost, reward_description")
+        .eq("loyalty_program_id", program.id)
+        .order("position", { ascending: true })
+    : { data: null };
+
+  const points = card.points ?? 0;
   const stamps = card.current_stamps;
   const required = program?.visits_required ?? 0;
   const progressPercent =
@@ -80,35 +91,70 @@ export default async function CardPage({
             </div>
           </div>
 
-          <p className="mt-6 text-xs font-medium uppercase tracking-wide opacity-80">
-            Passages
-          </p>
-          <p className="text-3xl font-bold">
-            {stamps} sur {required}
-          </p>
-          <div
-            className="mt-3 h-2.5 w-full rounded-full"
-            style={{ backgroundColor: `${text}33` }}
-          >
-            <div
-              className="h-2.5 rounded-full transition-all"
-              style={{ width: `${progressPercent}%`, backgroundColor: text }}
-            />
-          </div>
-          {program?.reward_description && (
-            <p className="mt-3 text-sm opacity-90">
-              Récompense :{" "}
-              <span className="font-semibold">
-                {program.reward_description}
-              </span>
-            </p>
+          {isPoints ? (
+            <>
+              <p className="mt-6 text-xs font-medium uppercase tracking-wide opacity-80">
+                Vos points
+              </p>
+              <p className="text-3xl font-bold">{points} pts</p>
+              {tiers && tiers.length > 0 && (
+                <div className="mt-4 flex flex-col gap-1.5">
+                  {tiers.map((tier) => {
+                    const reached = points >= tier.points_cost;
+                    return (
+                      <div
+                        key={tier.id}
+                        className="flex items-center justify-between gap-2 text-sm"
+                        style={{ opacity: reached ? 1 : 0.65 }}
+                      >
+                        <span>
+                          {reached ? "✓ " : ""}
+                          {tier.reward_description}
+                        </span>
+                        <span className="shrink-0 font-semibold tabular-nums">
+                          {tier.points_cost} pts
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              <p className="mt-6 text-xs font-medium uppercase tracking-wide opacity-80">
+                Passages
+              </p>
+              <p className="text-3xl font-bold">
+                {stamps} sur {required}
+              </p>
+              <div
+                className="mt-3 h-2.5 w-full rounded-full"
+                style={{ backgroundColor: `${text}33` }}
+              >
+                <div
+                  className="h-2.5 rounded-full transition-all"
+                  style={{ width: `${progressPercent}%`, backgroundColor: text }}
+                />
+              </div>
+              {program?.reward_description && (
+                <p className="mt-3 text-sm opacity-90">
+                  Récompense :{" "}
+                  <span className="font-semibold">
+                    {program.reward_description}
+                  </span>
+                </p>
+              )}
+            </>
           )}
         </div>
 
         <div className="p-6">
           <div>
             <p className="text-center text-sm text-neutral-600">
-              Présentez ce QR code au commerçant à chaque passage :
+              {isPoints
+                ? "Présentez ce QR code au commerçant à chaque achat :"
+                : "Présentez ce QR code au commerçant à chaque passage :"}
             </p>
             <div className="mt-3">
               <CardQrCode cardId={card.id} />
